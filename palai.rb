@@ -8,19 +8,33 @@ def dry_run?
   ENV.include?('DRY_RUN')
 end
 
+def with_server_retries
+  delays = [5, 10, 20]
+  begin
+    yield
+  rescue Mechanize::ResponseCodeError => e
+    raise unless (500..599).cover?(e.response_code.to_i) && !delays.empty?
+
+    delay = delays.shift
+    warn "HTTP #{e.response_code}, retrying in #{delay}s"
+    sleep delay
+    retry
+  end
+end
+
 def login(mechanize)
   user = ENV['PALAI_USER'] || (raise 'PALAI_USER is missing')
   pass = ENV['PALAI_PASSWORD'] || (raise 'PALAI_USER is missing')
 
-  login = mechanize.get('https://palai.org/u/sign_in')
+  login = with_server_retries { mechanize.get('https://palai.org/u/sign_in') }
   login_form = login.form_with(action: '/u/sign_in')
   login_form.field_with(id: 'user_email').value = user
   login_form.field_with(id: 'user_password').value = pass
-  login_form.submit
+  with_server_retries { login_form.submit }
 end
 
 def claim_income(dashboard)
-  income = dashboard.link_with(href: %r{/basic_incomes$}).click
+  income = with_server_retries { dashboard.link_with(href: %r{/basic_incomes$}).click }
 
   claim = income.form_with(action: %r{/users/\d+/basic_incomes},
                            method: 'POST')
@@ -32,11 +46,11 @@ def claim_income(dashboard)
     exit(1)
   end
 
-  claim.submit unless dry_run?
+  with_server_retries { claim.submit } unless dry_run?
 end
 
 def report_balance(mechanize, dashboard)
-  dashboard = mechanize.get(dashboard.uri)
+  dashboard = with_server_retries { mechanize.get(dashboard.uri) }
 
   balance = dashboard.at_css('div.stat .value').text.gsub(/[^\d.]/, '')
 
@@ -45,7 +59,7 @@ end
 
 def logout(dashboard)
   logout_form = dashboard.form_with(action: '/u/sign_out')
-  logout_form.submit
+  with_server_retries { logout_form.submit }
 end
 
 Mechanize.start do |m|
